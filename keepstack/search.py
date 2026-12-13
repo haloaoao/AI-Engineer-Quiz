@@ -17,10 +17,10 @@ from . import ai
 from .db import get_conn
 
 SORTS = {
-    "newest": "a.created_at DESC",
-    "oldest": "a.created_at ASC",
-    "name": "a.title ASC",
-    "largest": "a.size DESC",
+    "newest": "a.created_at DESC, a.id DESC",
+    "oldest": "a.created_at ASC, a.id ASC",
+    "name": "a.title ASC, a.id ASC",
+    "largest": "a.size DESC, a.id DESC",
 }
 
 
@@ -30,11 +30,51 @@ def _fts_query(q: str) -> str:
     return " ".join(f'"{t}"*' for t in terms)
 
 
+def _selection(*, q="", media_type=None, collection_id=None, include_tag=(),
+               exclude_tag=(), sort="newest", status="active"):
+    """Build one row per matching asset. Bind values in WHERE order."""
+    where = ["a.status = ?"]
+    params = [status]
+    if q.strip():
+        terms = _fts_query(q)
+        if terms:
+            where.append("a.id IN (SELECT rowid FROM asset_fts WHERE asset_fts MATCH ?)")
+            params.append(terms)
+        else:
+            where.append("0")  # punctuation alone is not a valid MATCH expression
+    if media_type:
+        where.append("a.media_type = ?")
+        params.append(media_type)
+    if collection_id is not None:
+        where.append("EXISTS (SELECT 1 FROM collection_assets "
+                     "WHERE asset_id = a.id AND collection_id = ?)")
+        params.append(collection_id)
+
+    for names, required in ((include_tag, True), (exclude_tag, False)):
+        tags = sorted({name.strip().lower() for name in names if name.strip()})
+        if not tags:
+            continue
+        marks = ",".join("?" for _ in tags)
+        matches = ("FROM asset_tags at JOIN tags t ON t.id = at.tag_id "
+                   f"WHERE at.asset_id = a.id AND t.name IN ({marks})")
+        params.extend(tags)
+        if required:
+            # Both tag names and asset/tag pairs are unique.
+            where.append(f"(SELECT COUNT(*) {matches}) = ?")
+            params.append(len(tags))
+        else:
+            where.append(f"NOT EXISTS (SELECT 1 {matches})")
+
+    return "FROM assets a WHERE " + " AND ".join(where), params, SORTS.get(sort, SORTS["newest"])
+
+
 def search(
     *,
     q: str = "",
     media_type: Optional[str] = None,
     tag: Optional[str] = None,
+    include_tag: tuple[str, ...] = (),
+    exclude_tag: tuple[str, ...] = (),
     collection_id: Optional[int] = None,
     status: str = "active",
     sort: str = "newest",
@@ -42,41 +82,17 @@ def search(
     limit: int = 60,
     offset: int = 0,
 ) -> dict:
-    conn = get_conn()
-
-    # Semantic mode ranks the candidate pool by embedding similarity.
     if mode == "semantic" and q.strip():
         return _semantic_search(q, media_type, status, limit, offset)
 
-    where = ["a.status = ?"]
-    params: list = [status]
-    join = ""
-
-    if q.strip():
-        join += " JOIN asset_fts f ON f.rowid = a.id"
-        where.append("asset_fts MATCH ?")
-        params.append(_fts_query(q))
-    if media_type:
-        where.append("a.media_type = ?")
-        params.append(media_type)
-    if tag:
-        join += (" JOIN asset_tags at ON at.asset_id = a.id"
-                 " JOIN tags t ON t.id = at.tag_id AND t.name = ?")
-        params.append(tag.lower())
-    if collection_id:
-        join += " JOIN collection_assets ca ON ca.asset_id = a.id AND ca.collection_id = ?"
-        params.append(collection_id)
-
-    where_sql = " AND ".join(where)
-    order = "bm25(asset_fts)" if q.strip() else SORTS.get(sort, SORTS["newest"])
-
-    total = conn.execute(
-        f"SELECT COUNT(*) AS c FROM assets a{join} WHERE {where_sql}", params
-    ).fetchone()["c"]
-
+    selection, params, order = _selection(
+        q=q, media_type=media_type, collection_id=collection_id, status=status, sort=sort,
+        include_tag=(*include_tag, tag) if tag else include_tag, exclude_tag=exclude_tag,
+    )
+    conn = get_conn()
+    total = conn.execute(f"SELECT COUNT(*) {selection}", params).fetchone()[0]
     rows = conn.execute(
-        f"""SELECT a.* FROM assets a{join} WHERE {where_sql}
-            ORDER BY {order} LIMIT ? OFFSET ?""",
+        f"SELECT a.* {selection} ORDER BY {order} LIMIT ? OFFSET ?",
         [*params, limit, offset],
     ).fetchall()
 
