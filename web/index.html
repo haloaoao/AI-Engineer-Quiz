@@ -31,10 +31,6 @@
       </div>
       <div class="search-box">
         <input id="search" placeholder="Search assets, tags, metadata...">
-        <select id="search-mode" title="Search mode">
-          <option value="keyword">Keyword</option>
-          <option value="semantic">Semantic</option>
-        </select>
       </div>
       <div class="topbar-right">
         <button id="btn-upload" class="btn btn-primary">Upload</button>
@@ -57,11 +53,11 @@
 
         <div id="facets" class="facets">
           <div class="facet-group">
-            <h4>Media type</h4>
+            <h4>Media type · library</h4>
             <ul id="facet-media"></ul>
           </div>
           <div class="facet-group">
-            <h4>Top tags</h4>
+            <h4>Top tags · library</h4>
             <ul id="facet-tags"></ul>
           </div>
         </div>
@@ -72,17 +68,31 @@
           <div class="view-head">
             <h2 id="result-title">Library</h2>
             <div class="view-controls">
-              <span id="active-filter" class="chip hidden"></span>
-              <select id="sort">
+              <select id="sort" aria-label="Sort assets">
                 <option value="newest">Newest</option>
                 <option value="oldest">Oldest</option>
                 <option value="name">Name</option>
                 <option value="largest">Largest</option>
               </select>
+              <button class="btn btn-primary" id="export">Export all CSV</button>
             </div>
           </div>
+          <div class="view-controls filters">
+            <select id="collection" aria-label="Collection"><option value="">All collections</option></select>
+            <select id="media" aria-label="Media type"><option value="">All types</option></select>
+            <select id="include_tag" aria-label="Require all selected tags"></select>
+            <select id="exclude_tag" aria-label="Exclude any selected tags"></select>
+            <button id="clear" class="btn btn-ghost">Clear filters</button>
+          </div>
+          <div id="chips"></div>
+          <div class="pager">
+            <span id="page-info" role="status"></span>
+            <button class="btn hidden" id="retry">Retry</button>
+            <button class="btn" id="prev">Previous</button>
+            <button class="btn" id="next">Next</button>
+          </div>
           <div id="grid" class="grid"></div>
-          <div id="empty" class="empty hidden">No assets yet. Click Upload to get started.</div>
+          <div id="empty" class="empty hidden">No matching assets. Adjust filters or upload assets.</div>
         </div>
 
         <div id="view-collections" class="view hidden">

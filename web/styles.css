@@ -226,3 +226,21 @@ button, input, select { font-family: inherit; font-size: inherit; }
   .layout { grid-template-columns: 1fr; }
   .sidebar { display: none; }
 }
+
+#view-library .view-head, #view-library .view-controls, #chips, .pager {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--s1);
+}
+.filters select { max-width: 100%; }
+#chips { margin-top: var(--s2); }
+.chip { border: 0; overflow-wrap: anywhere; }
+.exclude_tag { background: #fce8ed; color: #a52943; }
+.pager { margin-bottom: var(--s2); }
+#page-info { margin-right: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.btn:disabled { opacity: .5; cursor: default; }
+.search-box input, .content { min-width: 0; }
+.facet-group li span { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .content, .topbar { padding: var(--s2); }
+  .filters select { width: 100%; }
+  .topbar-right { flex-wrap: wrap; justify-content: space-between; }
+}
