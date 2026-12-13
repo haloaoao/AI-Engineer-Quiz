@@ -11,6 +11,10 @@ drill-down sidebar.
 """
 from __future__ import annotations
 
+import csv
+import io
+import json
+from itertools import groupby
 from typing import Optional
 
 from . import ai
@@ -65,7 +69,7 @@ def _selection(*, q="", media_type=None, collection_id=None, include_tag=(),
         else:
             where.append(f"NOT EXISTS (SELECT 1 {matches})")
 
-    return "FROM assets a WHERE " + " AND ".join(where), params, SORTS.get(sort, SORTS["newest"])
+    return "WHERE " + " AND ".join(where), params, SORTS.get(sort, SORTS["newest"])
 
 
 def search(
@@ -90,9 +94,9 @@ def search(
         include_tag=(*include_tag, tag) if tag else include_tag, exclude_tag=exclude_tag,
     )
     conn = get_conn()
-    total = conn.execute(f"SELECT COUNT(*) {selection}", params).fetchone()[0]
+    total = conn.execute(f"SELECT COUNT(*) FROM assets a {selection}", params).fetchone()[0]
     rows = conn.execute(
-        f"SELECT a.* {selection} ORDER BY {order} LIMIT ? OFFSET ?",
+        f"SELECT a.* FROM assets a {selection} ORDER BY {order} LIMIT ? OFFSET ?",
         [*params, limit, offset],
     ).fetchall()
 
@@ -102,6 +106,37 @@ def search(
         "facets": _facets(status),
         "mode": mode,
     }
+
+
+def export_csv(**filters):
+    """Stream CSV in batches, grouping adjacent tags without per-asset queries."""
+    selection, params, order = _selection(**filters)
+    rows = get_conn().execute(
+        f"""SELECT a.id, a.uuid, a.title, a.description, a.filename, a.media_type,
+                   a.created_at, t.name
+            FROM assets a
+            LEFT JOIN asset_tags links ON links.asset_id = a.id
+            LEFT JOIN tags t ON t.id = links.tag_id
+            {selection} ORDER BY {order}, t.name""", params)
+    buf = io.StringIO(newline="")
+    buf.write("\ufeff")
+    writer = csv.writer(buf)
+    writer.writerow(["uuid", "title", "description", "filename", "media_type", "tags", "created_at"])
+    try:
+        for _, group in groupby(rows, key=lambda r: r["id"]):
+            tags = []
+            for row in group:
+                if row["name"] is not None:
+                    tags.append(row["name"])
+            writer.writerow([row["uuid"], row["title"], row["description"], row["filename"],
+                             row["media_type"], json.dumps(tags, ensure_ascii=False), row["created_at"]])
+            if buf.tell() >= 65536:
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate()
+        yield buf.getvalue()
+    finally:
+        rows.close()
 
 
 def _semantic_search(q, media_type, status, limit, offset) -> dict:

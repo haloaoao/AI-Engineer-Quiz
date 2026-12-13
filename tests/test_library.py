@@ -1,4 +1,7 @@
 """HTTP tests with a fresh SQLite catalog, real login and FTS index."""
+import csv
+import io
+import json
 import threading
 
 import pytest
@@ -74,3 +77,45 @@ def test_boundaries(client):
         (dict(exclude_tag="approved"), 1), (dict(FILTERS, q='"harb*'), 5),
     ]:
         assert client.get("/api/assets", params=params).json()["total"] == total
+
+
+def exported(client, **params):
+    response = client.get("/api/assets/export.csv", params=params)
+    assert response.status_code == 200
+    assert response.headers["content-disposition"].startswith("attachment")
+    reader = csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"), newline=""))
+    assert reader.fieldnames == ["uuid", "title", "description", "filename", "media_type", "tags", "created_at"]
+    return list(reader)
+
+
+@pytest.mark.parametrize("sort", ["newest", "oldest"])
+def test_export_all_pages(client, sort):
+    params = dict(FILTERS, sort=sort)
+    rows = exported(client, **params, offset=2, limit=2)
+    expected = [a["uuid"] for offset in (0, 2, 4)
+                for a in client.get("/api/assets", params=dict(params, offset=offset, limit=2)).json()["items"]]
+    assert [r["uuid"] for r in rows] == expected
+    assert all(json.loads(r["tags"]) == ["approved", "campaign"] for r in rows)
+    assert exported(client, q="missing") == []
+    assert exported(client, exclude_tag="approved")[0]["tags"] == "[]"
+    client.headers.pop("Authorization")
+    assert client.get("/api/assets/export.csv").status_code == 401
+
+
+def test_edits_refresh_index_and_csv(client):
+    path = "/api/assets/u0"
+    edits = dict(title='海湾, "Sunrise"', description='第一行\n第二行, "Shoreline"')
+    assert client.patch(path, json=edits).is_success
+    assert client.get("/api/assets", params=FILTERS).json()["total"] == 4
+    assert len(exported(client, **FILTERS)) == 4
+    tag = 'coastal, "港口"/map'
+    assert client.post(path + "/tags", json={"name": tag}).is_success
+    for params in (dict(q="Sunrise Shoreline"), dict(q="coastal"), dict(include_tag=tag)):
+        assert client.get("/api/assets", params=params).json()["total"] == 1
+        row, = exported(client, **params)
+        assert row["uuid"] == "u0" and tag in json.loads(row["tags"])
+        assert all(row[k] == v for k, v in edits.items())
+    assert client.delete(path + "/tags/" + tag).is_success
+    for params in (dict(q="coastal"), dict(include_tag=tag)):
+        assert client.get("/api/assets", params=params).json()["total"] == 0
+        assert not exported(client, **params)
