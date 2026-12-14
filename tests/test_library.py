@@ -119,3 +119,17 @@ def test_edits_refresh_index_and_csv(client):
     for params in (dict(q="coastal"), dict(include_tag=tag)):
         assert client.get("/api/assets", params=params).json()["total"] == 0
         assert not exported(client, **params)
+
+
+def test_export_crosses_page_cap_and_stream_chunks(client):
+    conn = db.get_conn()
+    description = '多行, "第一行"\r\n第二行' * 40
+    with conn:
+        conn.executemany(
+            """INSERT INTO assets(uuid,sha256,filename,storage_key,description,media_type,
+               created_at,updated_at) VALUES (?, 'hash', 'file.txt', 'key', ?, 'text', '2026', '2026')""",
+            [(f"bulk-{i}", description) for i in range(205)],
+        )
+    rows = exported(client, media_type="text", sort="oldest")
+    assert [r["uuid"] for r in rows] == [f"bulk-{i}" for i in range(205)]
+    assert all(r["description"] == description for r in rows)
