@@ -3,13 +3,11 @@ import csv
 import io
 import json
 import threading
+from contextlib import closing
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
-
-from keepstack import db, ingest
-from keepstack.app import app
-from keepstack.config import Config, config
 
 FILTERS = dict(q="harbor", collection_id=1, media_type="image",
                include_tag=["Approved", "campaign", "approved"],
@@ -22,6 +20,10 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("KEEPSTACK_AI_ENABLED", "false")
     monkeypatch.setenv("KEEPSTACK_ADMIN_USER", "admin")
     monkeypatch.setenv("KEEPSTACK_ADMIN_PASSWORD", "admin")
+    from keepstack import db, ingest
+    from keepstack.app import app
+    from keepstack.config import Config, config
+
     monkeypatch.setattr(config, "__dict__", vars(Config()))
     monkeypatch.setattr(db, "_local", threading.local())
     with TestClient(app) as http:
@@ -82,6 +84,8 @@ def test_boundaries(client):
 def exported(client, **params):
     response = client.get("/api/assets/export.csv", params=params)
     assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert response.content.startswith(b"\xef\xbb\xbf")
     assert response.headers["content-disposition"].startswith("attachment")
     reader = csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"), newline=""))
     assert reader.fieldnames == ["uuid", "title", "description", "filename", "media_type", "tags", "created_at"]
@@ -99,6 +103,7 @@ def test_export_all_pages(client, sort):
     assert exported(client, q="missing") == []
     assert exported(client, exclude_tag="approved")[0]["tags"] == "[]"
     client.headers.pop("Authorization")
+    assert client.get("/api/assets").status_code == 401
     assert client.get("/api/assets/export.csv").status_code == 401
 
 
@@ -110,18 +115,21 @@ def test_edits_refresh_index_and_csv(client):
     assert len(exported(client, **FILTERS)) == 4
     tag = 'coastal, "港口"/map'
     assert client.post(path + "/tags", json={"name": tag}).is_success
-    for params in (dict(q="Sunrise Shoreline"), dict(q="coastal"), dict(include_tag=tag)):
+    for params in (dict(q="Sunrise Shoreline"), dict(q="coastal"), dict(include_tag=tag),
+                   dict(q="海湾"), dict(q="第一行")):
         assert client.get("/api/assets", params=params).json()["total"] == 1
         row, = exported(client, **params)
         assert row["uuid"] == "u0" and tag in json.loads(row["tags"])
         assert all(row[k] == v for k, v in edits.items())
-    assert client.delete(path + "/tags/" + tag).is_success
+    assert client.delete(path + "/tags/" + quote(tag, safe="")).is_success
     for params in (dict(q="coastal"), dict(include_tag=tag)):
         assert client.get("/api/assets", params=params).json()["total"] == 0
         assert not exported(client, **params)
 
 
 def test_export_crosses_page_cap_and_stream_chunks(client):
+    from keepstack import db
+
     conn = db.get_conn()
     description = '多行, "第一行"\r\n第二行' * 40
     with conn:
@@ -133,3 +141,39 @@ def test_export_crosses_page_cap_and_stream_chunks(client):
     rows = exported(client, media_type="text", sort="oldest")
     assert [r["uuid"] for r in rows] == [f"bulk-{i}" for i in range(205)]
     assert all(r["description"] == description for r in rows)
+
+
+def test_filter_validation_and_exclusions(client):
+    for endpoint in ("/api/assets", "/api/assets/export.csv"):
+        for invalid in ("sort=invalid", "collection_id=0", "collection_id=-1", "collection_id=abc"):
+            assert client.get(endpoint + "?" + invalid).status_code == 422
+    for invalid in ("offset=abc", "limit=abc"):
+        assert client.get("/api/assets?" + invalid).status_code == 422
+    assert not exported(client, tag="approved", exclude_tag="APPROVED")
+    params = dict(FILTERS, exclude_tag=["Internal", " internal "])
+    assert {r["uuid"] for r in exported(client, **params)} == {"u0", "u1", "u2", "u3", "u4", "u7"}
+
+
+def test_streaming_export_does_not_block_concurrent_writes(client):
+    import sqlite3
+    from keepstack import db, search
+    from keepstack.config import config
+
+    conn = db.get_conn()
+    with conn:
+        conn.execute("UPDATE assets SET description = ?", ("x" * 20000,))
+    with closing(search.export_csv(sort="oldest")) as stream:
+        first = next(stream)
+        assert len(first) >= 65536
+        with closing(sqlite3.connect(config.db_path)) as writer, writer:
+            writer.execute("UPDATE assets SET title = 'Updated' WHERE uuid = 'u1'")
+        # Simulate the worker that started the stream being reused for another write.
+        with conn:
+            conn.execute("UPDATE assets SET title = 'Another edit' WHERE uuid = 'u2'")
+        response = client.patch("/api/assets/u0", json={"title": "New title"})
+        assert response.status_code == 200
+        content = first + "".join(stream)
+    rows = list(csv.DictReader(io.StringIO(content.removeprefix("\ufeff"))))
+    assert len(rows) == 12
+    assert {r["uuid"] for r in rows} == {f"u{i}" for i in range(13) if i != 11}
+    assert rows[0]["title"] == "Harbor"

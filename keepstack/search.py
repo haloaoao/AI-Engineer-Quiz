@@ -18,7 +18,7 @@ from itertools import groupby
 from typing import Optional
 
 from . import ai
-from .db import get_conn
+from .db import get_conn, open_conn
 
 SORTS = {
     "newest": "a.created_at DESC, a.id DESC",
@@ -111,32 +111,43 @@ def search(
 def export_csv(**filters):
     """Stream CSV in batches, grouping adjacent tags without per-asset queries."""
     selection, params, order = _selection(**filters)
-    rows = get_conn().execute(
-        f"""SELECT a.id, a.uuid, a.title, a.description, a.filename, a.media_type,
-                   a.created_at, t.name
-            FROM assets a
-            LEFT JOIN asset_tags links ON links.asset_id = a.id
-            LEFT JOIN tags t ON t.id = links.tag_id
-            {selection} ORDER BY {order}, t.name""", params)
-    buf = io.StringIO(newline="")
-    buf.write("\ufeff")
-    writer = csv.writer(buf)
-    writer.writerow(["uuid", "title", "description", "filename", "media_type", "tags", "created_at"])
+    # Workers may serve writes while the client is still consuming this cursor.
+    conn = open_conn(readonly=True)
     try:
-        for _, group in groupby(rows, key=lambda r: r["id"]):
-            tags = []
-            for row in group:
-                if row["name"] is not None:
-                    tags.append(row["name"])
-            writer.writerow([row["uuid"], row["title"], row["description"], row["filename"],
-                             row["media_type"], json.dumps(tags, ensure_ascii=False), row["created_at"]])
-            if buf.tell() >= 65536:
+        rows = conn.execute(
+            f"""SELECT a.id, a.uuid, a.title, a.description, a.filename, a.media_type,
+                       a.created_at, t.name
+                FROM assets a
+                LEFT JOIN asset_tags links ON links.asset_id = a.id
+                LEFT JOIN tags t ON t.id = links.tag_id
+                {selection} ORDER BY {order}, t.name""", params)
+    except Exception:
+        conn.close()
+        raise
+
+    def _chunks():
+        try:
+            buf = io.StringIO(newline="")
+            buf.write("\ufeff")
+            writer = csv.writer(buf)
+            writer.writerow(["uuid", "title", "description", "filename", "media_type", "tags", "created_at"])
+            for _, group in groupby(rows, key=lambda r: r["id"]):
+                first = next(group)
+                tags = [first["name"]] if first["name"] is not None else []
+                tags.extend(row["name"] for row in group if row["name"] is not None)
+                writer.writerow([first["uuid"], first["title"], first["description"], first["filename"],
+                                 first["media_type"], json.dumps(tags, ensure_ascii=False), first["created_at"]])
+                if buf.tell() >= 65536:
+                    yield buf.getvalue()
+                    buf.seek(0)
+                    buf.truncate()
+            if buf.tell():
                 yield buf.getvalue()
-                buf.seek(0)
-                buf.truncate()
-        yield buf.getvalue()
-    finally:
-        rows.close()
+        finally:
+            rows.close()
+            conn.close()
+
+    return _chunks()
 
 
 def _semantic_search(q, media_type, status, limit, offset) -> dict:

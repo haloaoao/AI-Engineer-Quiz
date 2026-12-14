@@ -198,17 +198,29 @@ CREATE VIRTUAL TABLE IF NOT EXISTS asset_fts USING fts5(
 _local = threading.local()
 
 
+def open_conn(*, readonly: bool = False) -> sqlite3.Connection:
+    """Open a dedicated connection. The caller owns its lifetime."""
+    config.ensure_dirs()
+    conn = sqlite3.connect(config.db_path, check_same_thread=False)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
+        if readonly:
+            conn.execute("PRAGMA query_only = ON")
+        else:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+
 def get_conn() -> sqlite3.Connection:
-    """One connection per thread (SQLite connections are not thread-safe)."""
+    """Reuse one connection per worker thread for ordinary requests."""
     conn = getattr(_local, "conn", None)
     if conn is None:
-        config.ensure_dirs()
-        conn = sqlite3.connect(config.db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA busy_timeout = 5000")
-        _local.conn = conn
+        conn = _local.conn = open_conn()
     return conn
 
 
