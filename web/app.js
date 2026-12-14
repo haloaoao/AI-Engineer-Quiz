@@ -115,7 +115,10 @@ for (const key of ["sort", "collection", "media"]) {
 }
 for (const key of ["include_tag", "exclude_tag"]) {
   $("#" + key).onchange = e => {
-    if (e.target.value) toggleTag(key, e.target.value);
+    if (e.target.value && !state[key].has(e.target.value)) {
+      state[key].add(e.target.value);
+      loadLibrary();
+    }
     e.target.value = "";
   };
 }
@@ -175,8 +178,8 @@ $("#export").onclick = async () => {
     link.download = "assets.csv";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-  } catch {
-    toast("CSV download failed. Please try again.", "error");
+  } catch (err) {
+    if (err?.message !== "unauthorised") toast("CSV download failed. Please try again.", "err");
   } finally {
     $("#export").disabled = false;
   }
@@ -275,17 +278,17 @@ async function openAsset(uuid) {
       const body = {};
       ["title","description","alt_text","dc_creator","rights_statement","retention_until"].forEach(f => { const el = $("#e-"+f); if (el) body[f] = el.value; });
       await api("/api/assets/"+uuid, { method: "PATCH", json: body });
-      toast("Saved"); openAsset(uuid); loadLibrary();
+      toast("Saved"); openAsset(uuid); loadLibrary(state.offset);
     });
     $("#tag-add")?.addEventListener("keydown", async (e) => {
       if (e.key === "Enter" && e.target.value.trim()) {
         await api("/api/assets/"+uuid+"/tags", { json: { name: e.target.value.trim() } });
-        openAsset(uuid); optionsReady = false; loadLibrary();
+        openAsset(uuid); optionsReady = false; loadLibrary(state.offset);
       }
     });
     $$("#tag-row .rm").forEach(rm => rm.addEventListener("click", async () => {
       await api("/api/assets/"+uuid+"/tags/"+encodeURIComponent(rm.dataset.tag), { method: "DELETE" });
-      openAsset(uuid); optionsReady = false; loadLibrary();
+      openAsset(uuid); optionsReady = false; loadLibrary(state.offset);
     }));
     $("#d-share")?.addEventListener("click", async () => {
       const r = await api("/api/shares", { json: { target_type: "asset", target_id: a.id, permission: "download" } });
@@ -296,7 +299,7 @@ async function openAsset(uuid) {
   $("#d-delete")?.addEventListener("click", async () => {
     if (!confirm("Delete this asset?")) return;
     await api("/api/assets/"+uuid, { method: "DELETE" });
-    toast("Deleted"); closeDrawer(); loadLibrary();
+    toast("Deleted"); closeDrawer(); loadLibrary(state.offset);
   });
 }
 
